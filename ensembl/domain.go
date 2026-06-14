@@ -2,7 +2,6 @@ package ensembl
 
 import (
 	"context"
-	"net/url"
 	"strings"
 
 	"github.com/tamnd/any-cli/kit"
@@ -14,14 +13,8 @@ import (
 //
 //	import _ "github.com/tamnd/ensembl-cli/ensembl"
 //
-// exactly as a database/sql program enables a driver with `import _
-// "github.com/lib/pq"`. The init below registers it; the host then dereferences
-// ensembl:// URIs by routing to the operations Register installs. The same
-// Domain also builds the standalone ensembl binary (see cli.NewApp), so the
-// binary and a host share one source of truth.
-//
-// This is the scaffold's starting point: one resource type, "page", served by a
-// resolver op and a list op. Add your real types here as you model the site.
+// The same Domain also builds the standalone ensembl binary (see cli.NewApp),
+// so the binary and a host share one source of truth.
 func init() { kit.Register(Domain{}) }
 
 // Domain is the ensembl driver. It carries no state; the per-run client is
@@ -36,40 +29,40 @@ func (Domain) Info() kit.DomainInfo {
 		Hosts:  []string{Host},
 		Identity: kit.Identity{
 			Binary: "ensembl",
-			Short:  "A command line for ensembl.",
-			Long: `A command line for ensembl.
+			Short:  "A command line for the Ensembl genomics REST API.",
+			Long: `A command line for the Ensembl genomics REST API.
 
-ensembl reads public ensembl data over plain HTTPS, shapes it into
-clean records, and prints output that pipes into the rest of your tools. No API
-key, nothing to run alongside it.`,
+ensembl reads public genomic data over plain HTTPS: look up genes by symbol or
+Ensembl ID, list features in a chromosomal region, recode variants from rs IDs
+to HGVS/VCF/SPDI notation, and browse the 356+ supported species. No API key
+needed.`,
 			Site: Host,
 			Repo: "https://github.com/tamnd/ensembl-cli",
 		},
 	}
 }
 
-// Register installs the client factory and every operation onto app. A resolver
-// op (Single) names its own record type and answers `ant get`; a List op
-// enumerates a parent resource's members and answers `ant ls`.
+// Register installs the client factory and every operation onto app.
 func (Domain) Register(app *kit.App) {
 	app.SetClient(newClient)
 
-	// Resolver op: one record per id, the home of `ensembl page` and
-	// `ant get ensembl://page/<id>`.
-	kit.Handle(app, kit.OpMeta{Name: "page", Group: "read", Single: true,
-		Summary: "Fetch a page by path or URL", URIType: "page", Resolver: true,
-		Args: []kit.Arg{{Name: "ref", Help: "page path or URL"}}}, getPage)
+	kit.Handle(app, kit.OpMeta{Name: "gene", Group: "read", Single: true,
+		Summary: "Look up a gene by symbol or Ensembl ID", URIType: "gene", Resolver: true,
+		Args: []kit.Arg{{Name: "symbol", Help: "gene symbol (BRCA1) or Ensembl ID (ENSG...)"}}}, getGene)
 
-	// List op: members of a page, the home of `ensembl links` and `ant ls`.
-	// It emits page stubs, so every listed member is itself an addressable
-	// ensembl://page/ URI a host can follow.
-	kit.Handle(app, kit.OpMeta{Name: "links", Group: "read", List: true,
-		Summary: "List the pages a page links to", URIType: "page",
-		Args: []kit.Arg{{Name: "ref", Help: "page path or URL"}}}, listLinks)
+	kit.Handle(app, kit.OpMeta{Name: "region", Group: "read", List: true,
+		Summary: "List features in a chromosomal region (chr:start-end)", URIType: "gene",
+		Args: []kit.Arg{{Name: "region", Help: "region e.g. 17:43044292-43125482"}}}, listRegion)
+
+	kit.Handle(app, kit.OpMeta{Name: "species", Group: "read", List: true,
+		Summary: "List all species supported by the Ensembl REST API", URIType: "species"}, listSpecies)
+
+	kit.Handle(app, kit.OpMeta{Name: "variant", Group: "read", Single: true,
+		Summary: "Recode a variant (rs ID to HGVS/VCF/SPDI)", URIType: "variant",
+		Args: []kit.Arg{{Name: "id", Help: "variant rs ID e.g. rs699"}}}, getVariant)
 }
 
-// newClient builds the client from the host-resolved config, so a host and the
-// standalone binary pace and identify themselves the same way.
+// newClient builds the client from the host-resolved config.
 func newClient(_ context.Context, cfg kit.Config) (any, error) {
 	c := NewClient()
 	if cfg.UserAgent != "" {
@@ -88,86 +81,142 @@ func newClient(_ context.Context, cfg kit.Config) (any, error) {
 }
 
 // --- inputs ---
-//
-// Each handler takes a typed input struct. kit fills the fields from the tags:
-// kit:"arg" is a positional argument, kit:"flag,inherit" binds the framework's
-// shared flag of the same name, and kit:"inject" receives the client newClient
-// builds.
 
-type pageRef struct {
-	Ref    string  `kit:"arg" help:"page path or URL"`
-	Client *Client `kit:"inject"`
+type geneInput struct {
+	Symbol  string  `kit:"arg" help:"gene symbol (BRCA1, TP53) or Ensembl ID (ENSG...)"`
+	Species string  `kit:"flag" help:"species name (default: human)"`
+	Client  *Client `kit:"inject"`
 }
 
-type listRef struct {
-	Ref    string  `kit:"arg" help:"page path or URL"`
+type regionInput struct {
+	Region  string  `kit:"arg" help:"chromosomal region e.g. 17:43044292-43125482"`
+	Species string  `kit:"flag" help:"species name (default: human)"`
+	Feature string  `kit:"flag" help:"feature type (default: gene)"`
+	Limit   int     `kit:"flag,inherit" help:"max results"`
+	Client  *Client `kit:"inject"`
+}
+
+type speciesInput struct {
 	Limit  int     `kit:"flag,inherit" help:"max results"`
 	Client *Client `kit:"inject"`
 }
 
-// --- handlers ---
-
-func getPage(ctx context.Context, in pageRef, emit func(*Page) error) error {
-	p, err := in.Client.GetPage(ctx, pagePath(in.Ref))
-	if err != nil {
-		return mapErr(err)
-	}
-	return emit(p)
+type variantInput struct {
+	ID      string  `kit:"arg" help:"variant rs ID e.g. rs699"`
+	Species string  `kit:"flag" help:"species name (default: human)"`
+	Client  *Client `kit:"inject"`
 }
 
-func listLinks(ctx context.Context, in listRef, emit func(*Page) error) error {
-	pages, err := in.Client.PageLinks(ctx, pagePath(in.Ref), in.Limit)
+// --- handlers ---
+
+func getGene(ctx context.Context, in geneInput, emit func(*Gene) error) error {
+	var g *Gene
+	var err error
+	if strings.HasPrefix(in.Symbol, "ENS") {
+		g, err = in.Client.GeneByID(ctx, in.Symbol)
+	} else {
+		g, err = in.Client.Gene(ctx, in.Species, in.Symbol)
+	}
 	if err != nil {
 		return mapErr(err)
 	}
-	for _, p := range pages {
-		if err := emit(p); err != nil {
+	return emit(g)
+}
+
+func listRegion(ctx context.Context, in regionInput, emit func(*Gene) error) error {
+	genes, err := in.Client.Region(ctx, in.Species, in.Region, in.Feature)
+	if err != nil {
+		return mapErr(err)
+	}
+	for i, g := range genes {
+		if in.Limit > 0 && i >= in.Limit {
+			break
+		}
+		if err := emit(g); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// --- Resolver: the URI-native string functions, pure and network-free ---
-
-// Classify turns any accepted input — a bare path or a full ensembl.com URL —
-// into the canonical (type, id), so `ant resolve` and `ant url` touch no network.
-func (Domain) Classify(input string) (uriType, id string, err error) {
-	id = pagePath(input)
-	if id == "" {
-		return "", "", errs.Usage("unrecognized ensembl reference: %q", input)
+func listSpecies(ctx context.Context, in speciesInput, emit func(*Species) error) error {
+	species, err := in.Client.SpeciesList(ctx)
+	if err != nil {
+		return mapErr(err)
 	}
-	return "page", id, nil
+	for i, sp := range species {
+		if in.Limit > 0 && i >= in.Limit {
+			break
+		}
+		if err := emit(sp); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func getVariant(ctx context.Context, in variantInput, emit func(*VariantRecode) error) error {
+	vr, err := in.Client.Variant(ctx, in.Species, in.ID)
+	if err != nil {
+		return mapErr(err)
+	}
+	return emit(vr)
+}
+
+// --- Resolver: pure, network-free string functions ---
+
+// Classify turns any accepted input into the canonical (type, id).
+// Gene symbols (BRCA1, TP53) map to type "gene".
+// Ensembl IDs (ENSG...) map to type "gene".
+// rs IDs map to type "variant".
+func (Domain) Classify(input string) (uriType, id string, err error) {
+	input = strings.TrimSpace(input)
+	if input == "" {
+		return "", "", errs.Usage("empty ensembl reference")
+	}
+	if strings.HasPrefix(input, "rs") && len(input) > 2 {
+		return "variant", input, nil
+	}
+	if strings.HasPrefix(input, "ENS") {
+		return "gene", input, nil
+	}
+	if isGeneSymbol(input) {
+		return "gene", input, nil
+	}
+	return "", "", errs.Usage("unrecognized ensembl reference: %q", input)
 }
 
 // Locate is the inverse: the live https URL for a (type, id).
 func (Domain) Locate(uriType, id string) (string, error) {
-	if uriType != "page" {
+	switch uriType {
+	case "gene":
+		if strings.HasPrefix(id, "ENS") {
+			return BaseURL + "/lookup/id/" + id, nil
+		}
+		return BaseURL + "/lookup/symbol/homo_sapiens/" + id, nil
+	case "variant":
+		return BaseURL + "/variant_recoder/human/" + id, nil
+	case "species":
+		return BaseURL + "/info/species", nil
+	default:
 		return "", errs.Usage("ensembl has no resource type %q", uriType)
 	}
-	return BaseURL + "/" + strings.Trim(id, "/"), nil
 }
 
-// --- helpers ---
-
-// pagePath turns any accepted input into the canonical page id: the path of a
-// full URL on this host, or a bare path with its slashes trimmed.
-func pagePath(input string) string {
-	input = strings.TrimSpace(input)
-	if u, err := url.Parse(input); err == nil && (u.Scheme == "http" || u.Scheme == "https") {
-		return strings.Trim(u.Path, "/")
+// isGeneSymbol returns true for typical gene symbols (e.g. BRCA1, TP53, ACE2).
+func isGeneSymbol(s string) bool {
+	if len(s) < 2 || len(s) > 20 {
+		return false
 	}
-	return strings.Trim(input, "/")
+	for _, r := range s {
+		if !((r >= 'A' && r <= 'Z') || (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-' || r == '_') {
+			return false
+		}
+	}
+	return true
 }
 
-// mapErr converts a library error into the kit error kind that carries the right
-// exit code, so a host renders the same outcomes the standalone binary does. As
-// you add sentinel errors to the library, map them here, for example:
-//
-//	case errors.Is(err, ErrNotFound):
-//		return errs.NotFound("%s", err.Error())
-//	case errors.Is(err, ErrRateLimited):
-//		return errs.RateLimited("%s", err.Error())
+// mapErr converts a library error into the kit error kind that carries the right exit code.
 func mapErr(err error) error {
 	return err
 }

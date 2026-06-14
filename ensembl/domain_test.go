@@ -25,9 +25,16 @@ func TestDomainInfo(t *testing.T) {
 
 func TestClassify(t *testing.T) {
 	cases := []struct{ in, typ, id string }{
-		{"wiki/Go", "page", "wiki/Go"},
-		{"/about/", "page", "about"},
-		{"https://" + Host + "/team/contact", "page", "team/contact"},
+		// Gene symbols
+		{"BRCA1", "gene", "BRCA1"},
+		{"TP53", "gene", "TP53"},
+		{"ACE2", "gene", "ACE2"},
+		// Ensembl stable IDs
+		{"ENSG00000012048", "gene", "ENSG00000012048"},
+		{"ENSG00000141510", "gene", "ENSG00000141510"},
+		// rs variant IDs
+		{"rs699", "variant", "rs699"},
+		{"rs1234567", "variant", "rs1234567"},
 	}
 	for _, tc := range cases {
 		typ, id, err := Domain{}.Classify(tc.in)
@@ -39,10 +46,22 @@ func TestClassify(t *testing.T) {
 }
 
 func TestLocate(t *testing.T) {
-	got, err := Domain{}.Locate("page", "wiki/Go")
-	want := "https://" + Host + "/wiki/Go"
-	if err != nil || got != want {
-		t.Errorf("Locate = (%q, %v), want (%q, nil)", got, err, want)
+	tests := []struct {
+		uriType string
+		id      string
+		want    string
+	}{
+		{"gene", "BRCA1", BaseURL + "/lookup/symbol/homo_sapiens/BRCA1"},
+		{"gene", "ENSG00000012048", BaseURL + "/lookup/id/ENSG00000012048"},
+		{"variant", "rs699", BaseURL + "/variant_recoder/human/rs699"},
+		{"species", "", BaseURL + "/info/species"},
+	}
+	for _, tc := range tests {
+		got, err := Domain{}.Locate(tc.uriType, tc.id)
+		if err != nil || got != tc.want {
+			t.Errorf("Locate(%q, %q) = (%q, %v), want (%q, nil)",
+				tc.uriType, tc.id, got, err, tc.want)
+		}
 	}
 }
 
@@ -56,21 +75,23 @@ func TestHostWiring(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	p := &Page{ID: "wiki/Go", URL: "https://" + Host + "/wiki/Go", Title: "Go", Body: "Go is a language."}
-	u, err := h.Mint(p)
+	g := &Gene{
+		ID:         "ENSG00000012048",
+		Symbol:     "BRCA1",
+		Chromosome: "17",
+		Start:      43044292,
+		End:        43125482,
+	}
+	u, err := h.Mint(g)
 	if err != nil {
 		t.Fatalf("Mint: %v", err)
 	}
-	if want := "ensembl://page/wiki/Go"; u.String() != want {
+	if want := "ensembl://gene/ENSG00000012048"; u.String() != want {
 		t.Errorf("Mint = %q, want %q", u.String(), want)
 	}
 
-	if body, ok := h.Body(p); !ok || body == "" {
-		t.Errorf("Body = (%q, %v), want non-empty", body, ok)
-	}
-
-	got, err := h.ResolveOn("ensembl", "about")
-	if err != nil || got.String() != "ensembl://page/about" {
-		t.Errorf("ResolveOn = (%q, %v), want ensembl://page/about", got.String(), err)
+	got, err := h.ResolveOn("ensembl", "BRCA1")
+	if err != nil || got.String() != "ensembl://gene/BRCA1" {
+		t.Errorf("ResolveOn = (%q, %v), want ensembl://gene/BRCA1", got.String(), err)
 	}
 }
