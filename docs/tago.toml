@@ -1,0 +1,10 @@
+title       = "ensembl"
+baseURL     = "https://ensembl-cli.tamnd.com/"
+description = "A command line for ensembl."
+contentDir  = "content"
+outputDir   = "public"
+theme       = "tago-doks"
+syntaxHighlight = "true"
+
+[params]
+github = "https://github.com/tamnd/ensembl-cli"
